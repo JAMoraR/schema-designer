@@ -1,0 +1,736 @@
+"use client"
+
+import { useState, useEffect, useRef } from "react"
+import { Button } from "@/components/ui/button"
+import { ArrowLeft, Plus, Undo, Redo, FolderSyncIcon as Sync, Trash2, Code } from "lucide-react"
+import { useRouter } from "next/navigation"
+import { supabase, type Board, type SchemaTable, type TableAttribute } from "@/lib/supabase"
+import { getCurrentUser } from "@/lib/auth"
+import { TableCard } from "./table-card"
+import { SqlEditor } from "./sql-editor"
+import { ConnectionLines } from "./connection-lines"
+import { ThemeToggle } from "@/components/theme-toggle"
+
+interface BoardEditorProps {
+  boardId: string
+}
+
+type TabType = "board" | "sql"
+
+interface ParsedTable {
+  name: string
+  columns: Array<{
+    name: string
+    type: string
+    isPrimaryKey: boolean
+    isForeignKey: boolean
+    foreignKeyTarget?: {
+      table: string
+      column: string
+    }
+  }>
+}
+
+export function BoardEditor({ boardId }: BoardEditorProps) {
+  const [board, setBoard] = useState<Board | null>(null)
+  const [tables, setTables] = useState<SchemaTable[]>([])
+  const [attributes, setAttributes] = useState<TableAttribute[]>([])
+  const [loading, setLoading] = useState(true)
+  const [activeTab, setActiveTab] = useState<TabType>("board")
+  const [user, setUser] = useState<any>(null)
+  const [sqlContent, setSqlContent] = useState("")
+  const canvasRef = useRef<HTMLDivElement>(null)
+  const router = useRouter()
+
+  useEffect(() => {
+    checkUser()
+    loadBoard()
+  }, [boardId])
+
+  useEffect(() => {
+    if (activeTab === "sql") {
+      setSqlContent(generateSQL())
+    }
+  }, [activeTab, tables, attributes])
+
+  const checkUser = async () => {
+    const currentUser = await getCurrentUser()
+    if (!currentUser) {
+      router.push("/")
+    } else {
+      setUser(currentUser)
+    }
+  }
+
+  const loadBoard = async () => {
+    try {
+      // Load board details
+      const { data: boardData, error: boardError } = await supabase
+        .from("boards")
+        .select("*")
+        .eq("id", boardId)
+        .single()
+
+      if (boardError) throw boardError
+      setBoard(boardData)
+
+      // Load tables
+      const { data: tablesData, error: tablesError } = await supabase
+        .from("schema_tables")
+        .select("*")
+        .eq("board_id", boardId)
+        .order("created_at")
+
+      if (tablesError) throw tablesError
+      setTables(tablesData || [])
+
+      // Load attributes
+      const { data: attributesData, error: attributesError } = await supabase
+        .from("table_attributes")
+        .select("*")
+        .in("table_id", tablesData?.map((t) => t.id) || [])
+        .order("position")
+
+      if (attributesError) throw attributesError
+      setAttributes(attributesData || [])
+    } catch (error) {
+      console.error("Error loading board:", error)
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const parseSQL = (sql: string): ParsedTable[] => {
+    const tables: ParsedTable[] = []
+
+    // Limpiar el SQL
+    const cleanSQL = sql
+      .replace(/--.*$/gm, "") // Remover comentarios de línea
+      .replace(/\/\*[\s\S]*?\*\//g, "") // Remover comentarios de bloque
+      .replace(/\n/g, " ") // Convertir saltos de línea a espacios
+      .replace(/\s+/g, " ") // Normalizar espacios múltiples
+      .trim()
+
+    console.log("Clean SQL:", cleanSQL)
+
+    // Dividir por CREATE TABLE statements
+    const createTableStatements = cleanSQL.split(/CREATE\s+TABLE/i).filter((stmt) => stmt.trim())
+
+    createTableStatements.forEach((statement) => {
+      // Extraer nombre de tabla y contenido
+      const match = statement.match(/^\s*(\w+)\s*$$\s*(.*?)\s*$$\s*;?/i)
+      if (!match) return
+
+      const tableName = match[1]
+      const tableContent = match[2]
+
+      console.log(`Parsing table: ${tableName}`)
+      console.log(`Table content: ${tableContent}`)
+
+      const parsedTable: ParsedTable = {
+        name: tableName,
+        columns: [],
+      }
+
+      // Dividir por comas, respetando paréntesis
+      const parts = []
+      let current = ""
+      let parenCount = 0
+
+      for (let i = 0; i < tableContent.length; i++) {
+        const char = tableContent[i]
+        if (char === "(") parenCount++
+        if (char === ")") parenCount--
+
+        if (char === "," && parenCount === 0) {
+          parts.push(current.trim())
+          current = ""
+        } else {
+          current += char
+        }
+      }
+      if (current.trim()) parts.push(current.trim())
+
+      console.log(`Parts for ${tableName}:`, parts)
+
+      // Procesar constraints
+      const primaryKeys: string[] = []
+      const foreignKeys: Array<{ column: string; refTable: string; refColumn: string }> = []
+
+      parts.forEach((part, index) => {
+        const trimmedPart = part.trim()
+        console.log(`Processing part ${index}: ${trimmedPart}`)
+
+        // PRIMARY KEY constraint
+        if (/PRIMARY\s+KEY/i.test(trimmedPart)) {
+          const pkMatch = trimmedPart.match(/PRIMARY\s+KEY\s*$$\s*([^)]+)\s*$$/i)
+          if (pkMatch) {
+            const pkColumns = pkMatch[1].split(",").map((col) => col.trim().replace(/["`]/g, ""))
+            primaryKeys.push(...pkColumns)
+            console.log(`Found PK constraint: ${pkColumns.join(", ")}`)
+          }
+          return
+        }
+
+        // FOREIGN KEY constraint
+        if (/FOREIGN\s+KEY/i.test(trimmedPart)) {
+          const fkMatch = trimmedPart.match(
+            /FOREIGN\s+KEY\s*$$\s*([^)]+)\s*$$\s*REFERENCES\s+(\w+)\s*$$\s*([^)]+)\s*$$/i,
+          )
+          if (fkMatch) {
+            const fkColumn = fkMatch[1].trim().replace(/["`]/g, "")
+            const refTable = fkMatch[2].trim()
+            const refColumn = fkMatch[3].trim().replace(/["`]/g, "")
+            foreignKeys.push({ column: fkColumn, refTable, refColumn })
+            console.log(`Found FK constraint: ${fkColumn} -> ${refTable}.${refColumn}`)
+          }
+          return
+        }
+
+        // Column definition
+        const columnMatch = trimmedPart.match(/^(\w+)\s+(\w+(?:$$[^)]*$$)?)/i)
+        if (columnMatch) {
+          const columnName = columnMatch[1]
+          let dataType = columnMatch[2].toUpperCase()
+
+          // Limpiar el tipo de datos
+          if (dataType.includes("(")) {
+            dataType = dataType.split("(")[0]
+          }
+
+          // Verificar si es PRIMARY KEY inline
+          const isInlinePK = /PRIMARY\s+KEY/i.test(trimmedPart)
+
+          // Verificar si es FOREIGN KEY inline (REFERENCES)
+          const inlineFKMatch = trimmedPart.match(/REFERENCES\s+(\w+)\s*$$\s*(\w+)\s*$$/i)
+
+          console.log(`Found column: ${columnName} ${dataType}, PK: ${isInlinePK}, FK: ${!!inlineFKMatch}`)
+
+          parsedTable.columns.push({
+            name: columnName,
+            type: dataType,
+            isPrimaryKey: isInlinePK,
+            isForeignKey: !!inlineFKMatch,
+            foreignKeyTarget: inlineFKMatch
+              ? {
+                  table: inlineFKMatch[1],
+                  column: inlineFKMatch[2],
+                }
+              : undefined,
+          })
+        }
+      })
+
+      // Aplicar constraints a las columnas
+      primaryKeys.forEach((pkCol) => {
+        const column = parsedTable.columns.find((col) => col.name === pkCol)
+        if (column) {
+          column.isPrimaryKey = true
+          console.log(`Marked ${pkCol} as PK`)
+        }
+      })
+
+      foreignKeys.forEach((fk) => {
+        const column = parsedTable.columns.find((col) => col.name === fk.column)
+        if (column) {
+          column.isForeignKey = true
+          column.foreignKeyTarget = { table: fk.refTable, column: fk.refColumn }
+          console.log(`Marked ${fk.column} as FK -> ${fk.refTable}.${fk.refColumn}`)
+        }
+      })
+
+      if (parsedTable.columns.length > 0) {
+        tables.push(parsedTable)
+        console.log(`Added table ${tableName} with ${parsedTable.columns.length} columns`)
+      }
+    })
+
+    console.log("Parsed tables:", tables)
+    return tables
+  }
+
+  const parseSQLAndSync = async () => {
+    try {
+      setLoading(true)
+      console.log("Starting SQL sync...")
+      console.log("SQL Content:", sqlContent)
+
+      // Parse SQL
+      const parsedTables = parseSQL(sqlContent)
+      console.log("Parsed tables:", parsedTables)
+
+      if (parsedTables.length === 0) {
+        console.warn("No tables found in SQL")
+        alert("No se encontraron tablas válidas en el SQL")
+        setLoading(false)
+        return
+      }
+
+      // Clear existing data
+      console.log("Clearing existing data...")
+      const tableIds = tables.map((t) => t.id)
+      if (tableIds.length > 0) {
+        await supabase.from("table_attributes").delete().in("table_id", tableIds)
+        await supabase.from("schema_tables").delete().eq("board_id", boardId)
+      }
+
+      // Create tables and attributes
+      const createdTables: SchemaTable[] = []
+      const createdAttributes: TableAttribute[] = []
+      const tablePosition = { x: 100, y: 100 }
+
+      console.log("Creating tables...")
+      // First pass: Create all tables
+      for (const parsedTable of parsedTables) {
+        console.log(`Creating table: ${parsedTable.name}`)
+        const { data: newTable, error: tableError } = await supabase
+          .from("schema_tables")
+          .insert({
+            board_id: boardId,
+            name: parsedTable.name,
+            position_x: tablePosition.x,
+            position_y: tablePosition.y,
+          })
+          .select()
+          .single()
+
+        if (tableError) {
+          console.error("Error creating table:", tableError)
+          throw tableError
+        }
+
+        createdTables.push(newTable)
+        console.log(`Created table: ${newTable.name} with ID: ${newTable.id}`)
+
+        // Update position for next table
+        tablePosition.x += 320
+        if (tablePosition.x > 1000) {
+          tablePosition.x = 100
+          tablePosition.y += 300
+        }
+      }
+
+      console.log("Creating attributes...")
+      // Second pass: Create attributes
+      for (let i = 0; i < parsedTables.length; i++) {
+        const parsedTable = parsedTables[i]
+        const createdTable = createdTables[i]
+
+        console.log(`Creating attributes for table: ${parsedTable.name}`)
+
+        for (let j = 0; j < parsedTable.columns.length; j++) {
+          const column = parsedTable.columns[j]
+
+          console.log(`Creating attribute: ${column.name} (${column.type})`)
+
+          const { data: newAttribute, error: attrError } = await supabase
+            .from("table_attributes")
+            .insert({
+              table_id: createdTable.id,
+              name: column.name,
+              data_type: column.type,
+              is_primary_key: column.isPrimaryKey,
+              is_foreign_key: column.isForeignKey,
+              position: j,
+            })
+            .select()
+            .single()
+
+          if (attrError) {
+            console.error("Error creating attribute:", attrError)
+            throw attrError
+          }
+
+          createdAttributes.push(newAttribute)
+          console.log(`Created attribute: ${newAttribute.name}`)
+        }
+      }
+
+      console.log("Setting up foreign key relationships...")
+      // Third pass: Set up foreign key relationships
+      for (let i = 0; i < parsedTables.length; i++) {
+        const parsedTable = parsedTables[i]
+        const createdTable = createdTables[i]
+
+        for (const column of parsedTable.columns) {
+          if (column.isForeignKey && column.foreignKeyTarget) {
+            console.log(
+              `Setting up FK: ${column.name} -> ${column.foreignKeyTarget.table}.${column.foreignKeyTarget.column}`,
+            )
+
+            // Find the target table and attribute
+            const targetTableIndex = parsedTables.findIndex((t) => t.name === column.foreignKeyTarget!.table)
+            if (targetTableIndex >= 0) {
+              const targetTable = createdTables[targetTableIndex]
+              const targetAttribute = createdAttributes.find(
+                (attr) => attr.table_id === targetTable.id && attr.name === column.foreignKeyTarget!.column,
+              )
+
+              if (targetAttribute) {
+                // Update the FK attribute with the target reference
+                const fkAttribute = createdAttributes.find(
+                  (attr) => attr.table_id === createdTable.id && attr.name === column.name,
+                )
+
+                if (fkAttribute) {
+                  console.log(`Linking FK ${fkAttribute.id} to PK ${targetAttribute.id}`)
+
+                  const { error: updateError } = await supabase
+                    .from("table_attributes")
+                    .update({ foreign_key_target: targetAttribute.id })
+                    .eq("id", fkAttribute.id)
+
+                  if (updateError) {
+                    console.error("Error updating FK relationship:", updateError)
+                    throw updateError
+                  }
+
+                  // Update local state
+                  fkAttribute.foreign_key_target = targetAttribute.id
+                  console.log(`Successfully linked FK relationship`)
+                }
+              } else {
+                console.warn(
+                  `Target attribute not found: ${column.foreignKeyTarget.table}.${column.foreignKeyTarget.column}`,
+                )
+              }
+            } else {
+              console.warn(`Target table not found: ${column.foreignKeyTarget.table}`)
+            }
+          }
+        }
+      }
+
+      // Update local state
+      console.log("Updating local state...")
+      setTables(createdTables)
+      setAttributes(createdAttributes)
+
+      // Force re-render of connections
+      setTimeout(() => {
+        console.log("Switching to board tab...")
+        setActiveTab("board")
+      }, 100)
+
+      console.log("SQL sync completed successfully!")
+    } catch (error) {
+      console.error("Error parsing SQL:", error)
+      alert(`Error al procesar SQL: ${error.message}`)
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const addTable = async () => {
+    if (!user) return
+
+    try {
+      const newTable = {
+        board_id: boardId,
+        name: "New Table",
+        position_x: Math.floor(Math.random() * 400) + 100,
+        position_y: Math.floor(Math.random() * 300) + 100,
+      }
+
+      const { data, error } = await supabase.from("schema_tables").insert(newTable).select().single()
+
+      if (error) throw error
+
+      setTables([...tables, data])
+
+      // Add a default id attribute
+      const defaultAttribute = {
+        table_id: data.id,
+        name: "id",
+        data_type: "INT",
+        is_primary_key: true,
+        is_foreign_key: false,
+        position: 0,
+      }
+
+      const { data: attrData, error: attrError } = await supabase
+        .from("table_attributes")
+        .insert(defaultAttribute)
+        .select()
+        .single()
+
+      if (attrError) throw attrError
+      setAttributes([...attributes, attrData])
+    } catch (error) {
+      console.error("Error adding table:", error)
+    }
+  }
+
+  const updateTablePosition = async (tableId: string, x: number, y: number) => {
+    try {
+      const { error } = await supabase.from("schema_tables").update({ position_x: x, position_y: y }).eq("id", tableId)
+
+      if (error) throw error
+
+      setTables(tables.map((table) => (table.id === tableId ? { ...table, position_x: x, position_y: y } : table)))
+    } catch (error) {
+      console.error("Error updating table position:", error)
+    }
+  }
+
+  const updateTableName = async (tableId: string, name: string) => {
+    try {
+      const { error } = await supabase.from("schema_tables").update({ name }).eq("id", tableId)
+
+      if (error) throw error
+
+      setTables(tables.map((table) => (table.id === tableId ? { ...table, name } : table)))
+    } catch (error) {
+      console.error("Error updating table name:", error)
+    }
+  }
+
+  const deleteTable = async (tableId: string) => {
+    if (!confirm("Are you sure you want to delete this table?")) return
+
+    try {
+      const { error } = await supabase.from("schema_tables").delete().eq("id", tableId)
+
+      if (error) throw error
+
+      setTables(tables.filter((table) => table.id !== tableId))
+      setAttributes(attributes.filter((attr) => attr.table_id !== tableId))
+    } catch (error) {
+      console.error("Error deleting table:", error)
+    }
+  }
+
+  const addAttribute = async (tableId: string) => {
+    try {
+      const tableAttributes = attributes.filter((attr) => attr.table_id === tableId)
+      const newAttribute = {
+        table_id: tableId,
+        name: "new_column",
+        data_type: "VARCHAR",
+        is_primary_key: false,
+        is_foreign_key: false,
+        position: tableAttributes.length,
+      }
+
+      const { data, error } = await supabase.from("table_attributes").insert(newAttribute).select().single()
+
+      if (error) throw error
+
+      setAttributes([...attributes, data])
+    } catch (error) {
+      console.error("Error adding attribute:", error)
+    }
+  }
+
+  const updateAttribute = async (attributeId: string, updates: Partial<TableAttribute>) => {
+    try {
+      const { error } = await supabase.from("table_attributes").update(updates).eq("id", attributeId)
+
+      if (error) throw error
+
+      setAttributes(attributes.map((attr) => (attr.id === attributeId ? { ...attr, ...updates } : attr)))
+    } catch (error) {
+      console.error("Error updating attribute:", error)
+    }
+  }
+
+  const deleteAttribute = async (attributeId: string) => {
+    try {
+      const { error } = await supabase.from("table_attributes").delete().eq("id", attributeId)
+
+      if (error) throw error
+
+      setAttributes(attributes.filter((attr) => attr.id !== attributeId))
+    } catch (error) {
+      console.error("Error deleting attribute:", error)
+    }
+  }
+
+  const generateSQL = () => {
+    let sql = ""
+
+    tables.forEach((table) => {
+      const tableAttrs = attributes.filter((attr) => attr.table_id === table.id)
+
+      sql += `CREATE TABLE ${table.name} (\n`
+
+      const columns = []
+      const primaryKeys = []
+      const foreignKeys = []
+
+      tableAttrs.forEach((attr) => {
+        const columnDef = `  ${attr.name} ${attr.data_type}`
+
+        if (attr.is_primary_key) {
+          primaryKeys.push(attr.name)
+        }
+
+        columns.push(columnDef)
+
+        if (attr.is_foreign_key && attr.foreign_key_target) {
+          const targetAttr = attributes.find((a) => a.id === attr.foreign_key_target)
+          if (targetAttr) {
+            const targetTable = tables.find((t) => t.id === targetAttr.table_id)
+            if (targetTable) {
+              foreignKeys.push(`  FOREIGN KEY (${attr.name}) REFERENCES ${targetTable.name}(${targetAttr.name})`)
+            }
+          }
+        }
+      })
+
+      if (primaryKeys.length > 0) {
+        columns.push(`  PRIMARY KEY (${primaryKeys.join(", ")})`)
+      }
+
+      foreignKeys.forEach((fk) => columns.push(fk))
+
+      sql += columns.join(",\n") + "\n);\n\n"
+    })
+
+    return sql
+  }
+
+  if (loading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center">
+        <div className="animate-spin rounded-full h-32 w-32 border-b-2 border-indigo-600"></div>
+      </div>
+    )
+  }
+
+  if (!board) {
+    return (
+      <div className="min-h-screen flex items-center justify-center">
+        <div className="text-center">
+          <h2 className="text-xl font-semibold text-gray-900 mb-2">Board not found</h2>
+          <Button onClick={() => router.push("/dashboard")}>
+            <ArrowLeft className="h-4 w-4 mr-2" />
+            Back to Dashboard
+          </Button>
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+      <header className="bg-white dark:bg-gray-800 shadow-sm border-b dark:border-gray-700">
+        <div className="max-w-full mx-auto px-4 sm:px-6 lg:px-8">
+          <div className="flex justify-between h-16">
+            <div className="flex items-center">
+              <Button
+                variant="ghost"
+                onClick={() => router.push("/dashboard")}
+                className="mr-4 dark:text-gray-200 dark:hover:bg-gray-700"
+              >
+                <ArrowLeft className="h-4 w-4 mr-2" />
+                Back
+              </Button>
+              <h1 className="text-xl font-bold text-indigo-600 dark:text-indigo-400">{board.name}</h1>
+              <nav className="ml-6 flex space-x-8">
+                <button
+                  onClick={() => setActiveTab("board")}
+                  className={`inline-flex items-center px-1 pt-1 border-b-2 text-sm font-medium ${
+                    activeTab === "board"
+                      ? "border-indigo-500 text-gray-900 dark:text-white"
+                      : "border-transparent text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-300 hover:border-gray-300 dark:hover:border-gray-600"
+                  }`}
+                >
+                  <Plus className="mr-2 h-4 w-4" />
+                  Board
+                </button>
+                <button
+                  onClick={() => setActiveTab("sql")}
+                  className={`inline-flex items-center px-1 pt-1 border-b-2 text-sm font-medium ${
+                    activeTab === "sql"
+                      ? "border-indigo-500 text-gray-900 dark:text-white"
+                      : "border-transparent text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-300 hover:border-gray-300 dark:hover:border-gray-600"
+                  }`}
+                >
+                  <Code className="mr-2 h-4 w-4" />
+                  SQL
+                </button>
+              </nav>
+            </div>
+            <div className="flex items-center space-x-4">
+              <ThemeToggle />
+              <Button
+                variant="outline"
+                size="sm"
+                disabled
+                className="dark:bg-gray-800 dark:text-gray-200 dark:border-gray-600"
+              >
+                <Undo className="h-4 w-4" />
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled
+                className="dark:bg-gray-800 dark:text-gray-200 dark:border-gray-600"
+              >
+                <Redo className="h-4 w-4" />
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={parseSQLAndSync}
+                className="dark:bg-gray-800 dark:text-gray-200 dark:border-gray-600"
+              >
+                <Sync className="h-4 w-4 mr-2" />
+                Sync
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                className="text-red-600 hover:text-red-700 dark:text-red-400 dark:hover:text-red-300 dark:bg-gray-800 dark:border-gray-600"
+              >
+                <Trash2 className="h-4 w-4 mr-2" />
+                Reset
+              </Button>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <main>
+        {activeTab === "board" ? (
+          <div>
+            <div className="p-4 bg-white dark:bg-gray-800 shadow-sm border-b dark:border-gray-700">
+              <Button onClick={addTable}>
+                <Plus className="h-4 w-4 mr-2" />
+                Add Table
+              </Button>
+              <span className="ml-4 text-sm text-gray-500 dark:text-gray-400">
+                Drag tables to move them. Select FK to create relationships with visual connections.
+              </span>
+            </div>
+            <div
+              ref={canvasRef}
+              className="relative canvas"
+              style={{ height: "calc(100vh - 128px)", overflow: "hidden" }}
+            >
+              <ConnectionLines tables={tables} attributes={attributes} containerRef={canvasRef} />
+              {tables.map((table) => (
+                <TableCard
+                  key={table.id}
+                  table={table}
+                  attributes={attributes.filter((attr) => attr.table_id === table.id)}
+                  allTables={tables}
+                  allAttributes={attributes}
+                  onUpdatePosition={updateTablePosition}
+                  onUpdateName={updateTableName}
+                  onDelete={deleteTable}
+                  onAddAttribute={addAttribute}
+                  onUpdateAttribute={updateAttribute}
+                  onDeleteAttribute={deleteAttribute}
+                />
+              ))}
+            </div>
+          </div>
+        ) : (
+          <SqlEditor sql={sqlContent} onSqlChange={setSqlContent} onSync={parseSQLAndSync} />
+        )}
+      </main>
+    </div>
+  )
+}
