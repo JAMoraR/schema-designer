@@ -40,10 +40,11 @@ export function TableCard({
   const [position, setPosition] = useState({ x: table.position_x, y: table.position_y })
   const [isEditingName, setIsEditingName] = useState(false)
   const [tableName, setTableName] = useState(table.name)
-  const [tableWidth, setTableWidth] = useState(280) // Ancho mínimo
+  const [tableWidth, setTableWidth] = useState(350) // Ancho inicial aumentado
 
   // Estados locales para inputs de atributos para mejor performance
   const [localAttributeNames, setLocalAttributeNames] = useState<Record<string, string>>({})
+  const [localAttributeTypes, setLocalAttributeTypes] = useState<Record<string, string>>({})
 
   const cardRef = useRef<HTMLDivElement>(null)
   const animationFrameRef = useRef<number>()
@@ -53,51 +54,55 @@ export function TableCard({
   // Inicializar nombres locales cuando cambien los atributos
   useEffect(() => {
     const newLocalNames: Record<string, string> = {}
+    const newLocalTypes: Record<string, string> = {}
     attributes.forEach((attr) => {
       newLocalNames[attr.id] = attr.name
+      newLocalTypes[attr.id] = attr.data_type
     })
     setLocalAttributeNames(newLocalNames)
+    setLocalAttributeTypes(newLocalTypes)
   }, [attributes])
 
   // Calcular ancho dinámico basado en el contenido
   const calculateDynamicWidth = useCallback(() => {
     if (!cardRef.current) return
 
-    const minWidth = 280
-    const maxWidth = 500
-    const padding = 32 // Padding interno de la tabla
+    const minWidth = 350 // Aumentado para acomodar mejor el contenido
+    const maxWidth = 700 // Aumentado para permitir tablas más grandes
+    const padding = 40 // Padding interno de la tabla
 
     // Medir el ancho del título de la tabla
-    const titleWidth = table.name.length * 12 + 80 // Aproximación + espacio para botones
+    const titleWidth = table.name.length * 12 + 100 // Aproximación + espacio para botones
 
     // Medir el ancho necesario para cada atributo
     let maxAttributeWidth = 0
 
     attributes.forEach((attr) => {
       const attributeName = localAttributeNames[attr.id] || attr.name
+      const attributeType = localAttributeTypes[attr.id] || attr.data_type
 
-      // Calcular ancho aproximado de cada componente
-      const nameWidth = Math.max(attributeName.length * 8, 80) // Mínimo 80px para el input
-      const typeWidth = 80 // Ancho del select de tipo
-      const checkboxesWidth = 80 // Ancho de PK/FK checkboxes
-      const handlesWidth = attr.is_primary_key || attr.is_foreign_key ? 30 : 0
-      const selectWidth = attr.is_foreign_key ? 120 : 0 // Select de FK target
-      const deleteWidth = 30 // Botón de eliminar
+      // Calcular ancho aproximado de cada componente con más espacio
+      const nameWidth = Math.max(attributeName.length * 9, 100) // Aumentado mínimo y factor
+      const typeWidth = Math.max(attributeType.length * 9, 120) // Aumentado para tipos largos como DOUBLE PRECISION
+      const checkboxesWidth = 90 // Ancho de PK/FK checkboxes con labels
+      const handlesWidth = attr.is_primary_key || attr.is_foreign_key ? 40 : 0
+      const selectWidth = attr.is_foreign_key ? 150 : 0 // Más ancho para Select de FK target
+      const deleteWidth = 40 // Botón de eliminar
 
       const totalAttributeWidth =
-        nameWidth + typeWidth + checkboxesWidth + handlesWidth + selectWidth + deleteWidth + 20 // +20 para espaciado
+        nameWidth + typeWidth + checkboxesWidth + handlesWidth + selectWidth + deleteWidth + 30 // +30 para espaciado
 
       maxAttributeWidth = Math.max(maxAttributeWidth, totalAttributeWidth)
     })
 
-    // El ancho final es el mayor entre título y atributos, con límites
-    const calculatedWidth = Math.max(
-      Math.min(Math.max(titleWidth, maxAttributeWidth + padding, minWidth), maxWidth),
-      minWidth,
-    )
+    // El ancho final es el mayor entre título y atributos, sin límite máximo restrictivo
+    const calculatedWidth = Math.max(titleWidth, maxAttributeWidth + padding, minWidth)
+    
+    // Solo aplicar el máximo si es realmente necesario
+    const finalWidth = Math.min(calculatedWidth, maxWidth)
 
-    setTableWidth(calculatedWidth)
-  }, [table.name, attributes, localAttributeNames])
+    setTableWidth(finalWidth)
+  }, [table.name, attributes, localAttributeNames, localAttributeTypes])
 
   // Observar cambios en el contenido para recalcular el ancho
   useEffect(() => {
@@ -223,6 +228,25 @@ export function TableCard({
     [onUpdateAttribute],
   )
 
+  const handleAttributeTypeChange = useCallback(
+    (attributeId: string, newType: string) => {
+      setLocalAttributeTypes((prev) => ({
+        ...prev,
+        [attributeId]: newType,
+      }))
+
+      if (updateTimeoutRef.current[`type_${attributeId}`]) {
+        clearTimeout(updateTimeoutRef.current[`type_${attributeId}`])
+      }
+
+      updateTimeoutRef.current[`type_${attributeId}`] = setTimeout(() => {
+        onUpdateAttribute(attributeId, { data_type: newType })
+        delete updateTimeoutRef.current[`type_${attributeId}`]
+      }, 300)
+    },
+    [onUpdateAttribute],
+  )
+
   const fkTargets = useMemo(() => {
     const targets: { value: string; label: string; pkName: string }[] = []
 
@@ -319,7 +343,7 @@ export function TableCard({
           </Button>
         </div>
       </div>
-      <div className="table-content max-h-80 overflow-y-auto">
+      <div className="table-content">
         {attributes.map((attribute) => (
           <div key={attribute.id} className="attribute-row" data-attribute-id={attribute.id}>
             <div className="attribute-content">
@@ -329,23 +353,35 @@ export function TableCard({
                 className="no-drag attribute-name-input text-sm border-0 focus:ring-0 px-2 py-1 bg-transparent"
                 placeholder="Column name"
               />
-              <Select
-                value={attribute.data_type}
-                onValueChange={(value) => onUpdateAttribute(attribute.id, { data_type: value })}
-              >
-                <SelectTrigger className="no-drag data-type-select text-xs border-0 bg-transparent focus:ring-0 px-1">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="INT">INT</SelectItem>
-                  <SelectItem value="VARCHAR">VARCHAR</SelectItem>
-                  <SelectItem value="TEXT">TEXT</SelectItem>
-                  <SelectItem value="DATE">DATE</SelectItem>
-                  <SelectItem value="DATETIME">DATETIME</SelectItem>
-                  <SelectItem value="BOOLEAN">BOOLEAN</SelectItem>
-                  <SelectItem value="DECIMAL">DECIMAL</SelectItem>
-                </SelectContent>
-              </Select>
+              <Input
+                value={localAttributeTypes[attribute.id] || attribute.data_type}
+                onChange={(e) => handleAttributeTypeChange(attribute.id, e.target.value.toUpperCase())}
+                className="no-drag attribute-type-input text-xs border-0 focus:ring-0 px-2 py-1 bg-transparent"
+                placeholder="Type"
+                list={`data-types-${attribute.id}`}
+              />
+              <datalist id={`data-types-${attribute.id}`}>
+                <option value="INTEGER" />
+                <option value="SERIAL" />
+                <option value="BIGINT" />
+                <option value="SMALLINT" />
+                <option value="VARCHAR(50)" />
+                <option value="VARCHAR(100)" />
+                <option value="VARCHAR(255)" />
+                <option value="VARCHAR(500)" />
+                <option value="CHAR(10)" />
+                <option value="TEXT" />
+                <option value="DECIMAL(10,2)" />
+                <option value="DECIMAL(15,2)" />
+                <option value="REAL" />
+                <option value="DOUBLE PRECISION" />
+                <option value="DATE" />
+                <option value="TIMESTAMP" />
+                <option value="TIME" />
+                <option value="BOOLEAN" />
+                <option value="BYTEA" />
+                <option value="JSONB" />
+              </datalist>
               <div className="attribute-controls">
                 <div className="checkbox-group">
                   <Checkbox

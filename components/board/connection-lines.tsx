@@ -68,41 +68,132 @@ export function ConnectionLines({ tables, attributes, containerRef }: Connection
 
       if (!fkTable || !pkTable) return `M ${fkPos.x} ${fkPos.y} L ${pkPos.x} ${pkPos.y}`
 
-      // Determinar la dirección óptima basada en las posiciones de las tablas
-      const fkTableCenterX = fkTable.x + fkTable.width / 2
-      const pkTableCenterX = pkTable.x + pkTable.width / 2
-      const goingRight = pkTableCenterX > fkTableCenterX
+      // Verificar si una línea recta intersecta con alguna tabla
+      const lineIntersectsTable = (x1: number, y1: number, x2: number, y2: number, tableId: string): boolean => {
+        const table = getTablePosition(tableId)
+        if (!table || tableId === fkTableId || tableId === pkTableId) return false
 
-      // Espaciado mínimo obligatorio desde el handle
+        // Verificar si el segmento de línea intersecta con el rectángulo de la tabla
+        // Usando el algoritmo de intersección línea-rectángulo
+        const tableLeft = table.x
+        const tableRight = table.x + table.width
+        const tableTop = table.y
+        const tableBottom = table.y + table.height
+
+        // Si la línea es vertical u horizontal, verificación simple
+        if (x1 === x2) {
+          // Línea vertical
+          const minY = Math.min(y1, y2)
+          const maxY = Math.max(y1, y2)
+          return x1 >= tableLeft && x1 <= tableRight && maxY >= tableTop && minY <= tableBottom
+        }
+        
+        if (y1 === y2) {
+          // Línea horizontal
+          const minX = Math.min(x1, x2)
+          const maxX = Math.max(x1, x2)
+          return y1 >= tableTop && y1 <= tableBottom && maxX >= tableLeft && minX <= tableRight
+        }
+
+        return false
+      }
+
+      // Obtener todas las tablas para verificar intersecciones
+      const allTableIds = tables.map(t => t.id)
+
+      // Calcular las posibles conexiones desde los 4 lados de cada tabla
+      const fkSides = {
+        left: { x: fkTable.x, y: fkPos.y, dir: 'left' as const },
+        right: { x: fkTable.x + fkTable.width, y: fkPos.y, dir: 'right' as const },
+        top: { x: fkPos.x, y: fkTable.y, dir: 'top' as const },
+        bottom: { x: fkPos.x, y: fkTable.y + fkTable.height, dir: 'bottom' as const }
+      }
+
+      const pkSides = {
+        left: { x: pkTable.x, y: pkPos.y, dir: 'left' as const },
+        right: { x: pkTable.x + pkTable.width, y: pkPos.y, dir: 'right' as const },
+        top: { x: pkPos.x, y: pkTable.y, dir: 'top' as const },
+        bottom: { x: pkPos.x, y: pkTable.y + pkTable.height, dir: 'bottom' as const }
+      }
+
+      // Encontrar la mejor combinación que evite intersecciones
+      let minDistance = Infinity
+      let bestFkSide = fkSides.right
+      let bestPkSide = pkSides.left
+      let bestHasIntersection = true
+
+      // Solo considerar lados horizontales (left/right) para mantener el estilo
+      const horizontalFkSides = [fkSides.left, fkSides.right]
+      const horizontalPkSides = [pkSides.left, pkSides.right]
+
+      horizontalFkSides.forEach(fkSide => {
+        horizontalPkSides.forEach(pkSide => {
+          // Evitar que los lados se enfrenten directamente si están en direcciones opuestas
+          if ((fkSide.dir === 'left' && pkSide.dir === 'right') || 
+              (fkSide.dir === 'right' && pkSide.dir === 'left')) {
+            // Solo permitir esto si las tablas no se superponen horizontalmente
+            const fkRight = fkTable.x + fkTable.width
+            const pkRight = pkTable.x + pkTable.width
+            const noOverlap = (fkRight < pkTable.x) || (pkRight < fkTable.x)
+            if (!noOverlap) return
+          }
+
+          const distance = Math.sqrt(
+            Math.pow(pkSide.x - fkSide.x, 2) + Math.pow(pkSide.y - fkSide.y, 2)
+          )
+
+          // Verificar si hay intersecciones en esta ruta
+          const minSpacing = 30
+          const fkSpacedX = fkSide.dir === 'right' ? fkSide.x + minSpacing : fkSide.x - minSpacing
+          const pkSpacedX = pkSide.dir === 'right' ? pkSide.x + minSpacing : pkSide.x - minSpacing
+
+          let hasIntersection = false
+          
+          // Verificar cada segmento de la línea
+          for (const tableId of allTableIds) {
+            // Segmento horizontal desde FK hasta espacio
+            if (lineIntersectsTable(fkSide.x, fkSide.y, fkSpacedX, fkSide.y, tableId)) {
+              hasIntersection = true
+              break
+            }
+            // Segmento vertical
+            if (lineIntersectsTable(fkSpacedX, fkSide.y, fkSpacedX, pkSide.y, tableId)) {
+              hasIntersection = true
+              break
+            }
+            // Segmento horizontal medio
+            if (lineIntersectsTable(fkSpacedX, pkSide.y, pkSpacedX, pkSide.y, tableId)) {
+              hasIntersection = true
+              break
+            }
+            // Segmento horizontal hasta PK
+            if (lineIntersectsTable(pkSpacedX, pkSide.y, pkSide.x, pkSide.y, tableId)) {
+              hasIntersection = true
+              break
+            }
+          }
+
+          // Priorizar rutas sin intersecciones, luego por distancia
+          if (!hasIntersection && bestHasIntersection) {
+            minDistance = distance
+            bestFkSide = fkSide
+            bestPkSide = pkSide
+            bestHasIntersection = false
+          } else if (hasIntersection === bestHasIntersection && distance < minDistance) {
+            minDistance = distance
+            bestFkSide = fkSide
+            bestPkSide = pkSide
+            bestHasIntersection = hasIntersection
+          }
+        })
+      })
+
+      // Espaciado mínimo desde el borde
       const minSpacing = 30
 
       // Puntos de salida y llegada
-      let startPoint: Point
-      let endPoint: Point
-
-      if (goingRight) {
-        // Salir por la derecha de la tabla FK
-        startPoint = {
-          x: fkTable.x + fkTable.width,
-          y: fkPos.y,
-        }
-        // Llegar por la izquierda de la tabla PK
-        endPoint = {
-          x: pkTable.x,
-          y: pkPos.y,
-        }
-      } else {
-        // Salir por la izquierda de la tabla FK
-        startPoint = {
-          x: fkTable.x,
-          y: fkPos.y,
-        }
-        // Llegar por la derecha de la tabla PK
-        endPoint = {
-          x: pkTable.x + pkTable.width,
-          y: pkPos.y,
-        }
-      }
+      const startPoint = bestFkSide
+      const endPoint = bestPkSide
 
       // Crear el path con espaciado obligatorio
       let path = `M ${fkPos.x} ${fkPos.y}`
@@ -111,18 +202,18 @@ export function ConnectionLines({ tables, attributes, containerRef }: Connection
       path += ` L ${startPoint.x} ${startPoint.y}`
 
       // Espaciado obligatorio desde el borde de la tabla
-      const spacedX = goingRight ? startPoint.x + minSpacing : startPoint.x - minSpacing
-      path += ` L ${spacedX} ${startPoint.y}`
+      const fkSpacedX = startPoint.dir === 'right' ? startPoint.x + minSpacing : startPoint.x - minSpacing
+      path += ` L ${fkSpacedX} ${startPoint.y}`
 
       // Si las Y son diferentes, hacer el giro vertical
       if (Math.abs(startPoint.y - endPoint.y) > 5) {
-        path += ` L ${spacedX} ${endPoint.y}`
+        path += ` L ${fkSpacedX} ${endPoint.y}`
       }
 
       // Espaciado obligatorio hacia la tabla destino
-      const targetSpacedX = goingRight ? endPoint.x - minSpacing : endPoint.x + minSpacing
-      if (Math.abs(spacedX - targetSpacedX) > 10) {
-        path += ` L ${targetSpacedX} ${endPoint.y}`
+      const pkSpacedX = endPoint.dir === 'right' ? endPoint.x + minSpacing : endPoint.x - minSpacing
+      if (Math.abs(fkSpacedX - pkSpacedX) > 10) {
+        path += ` L ${pkSpacedX} ${endPoint.y}`
       }
 
       // Línea hasta el borde de la tabla destino
@@ -133,7 +224,7 @@ export function ConnectionLines({ tables, attributes, containerRef }: Connection
 
       return path
     },
-    [getTablePosition],
+    [getTablePosition, tables],
   )
 
   const updateConnections = useCallback(() => {

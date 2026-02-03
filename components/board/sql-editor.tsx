@@ -3,7 +3,7 @@
 import { useState } from "react"
 import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/textarea"
-import { Copy, Download, FolderSyncIcon as Sync } from "lucide-react"
+import { Copy, Download, Upload } from "lucide-react"
 
 interface SqlEditorProps {
   sql: string
@@ -63,15 +63,15 @@ export function SqlEditor({ sql, onSqlChange, onSync }: SqlEditorProps) {
           {onSync && (
             <Button
               onClick={onSync}
-              variant="outline"
-              className="dark:bg-gray-700 dark:text-gray-200 dark:border-gray-600"
+              variant="default"
+              className="bg-indigo-600 hover:bg-indigo-700 text-white"
             >
-              <Sync className="h-4 w-4 mr-2" />
-              Sync to Board
+              <Upload className="h-4 w-4 mr-2" />
+              Import SQL to Board
             </Button>
           )}
           <span className="text-sm text-gray-500 dark:text-gray-400">
-            Edit SQL directly and click Sync to update the visual board
+            Edit SQL directly and click Import to update the visual board
           </span>
         </div>
       </div>

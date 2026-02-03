@@ -117,12 +117,26 @@ export function BoardEditor({ boardId }: BoardEditorProps) {
     const createTableStatements = cleanSQL.split(/CREATE\s+TABLE/i).filter((stmt) => stmt.trim())
 
     createTableStatements.forEach((statement) => {
-      // Extraer nombre de tabla y contenido
-      const match = statement.match(/^\s*(\w+)\s*$$\s*(.*?)\s*$$\s*;?/i)
-      if (!match) return
+      // Extraer nombre de tabla y contenido - mejorado para capturar todo el contenido
+      // Buscar el patrón: nombre_tabla ( ... contenido ... )
+      const tableNameMatch = statement.match(/^\s*(\w+)\s*\(/i)
+      if (!tableNameMatch) {
+        console.log("No table name match for statement:", statement)
+        return
+      }
 
-      const tableName = match[1]
-      const tableContent = match[2]
+      const tableName = tableNameMatch[1]
+      
+      // Extraer todo entre el primer ( y el último ) antes del ;
+      const openParenIndex = statement.indexOf("(")
+      const closeParenIndex = statement.lastIndexOf(")")
+      
+      if (openParenIndex === -1 || closeParenIndex === -1) {
+        console.log("No parentheses found for table:", tableName)
+        return
+      }
+      
+      const tableContent = statement.substring(openParenIndex + 1, closeParenIndex).trim()
 
       console.log(`Parsing table: ${tableName}`)
       console.log(`Table content: ${tableContent}`)
@@ -163,9 +177,12 @@ export function BoardEditor({ boardId }: BoardEditorProps) {
 
         // PRIMARY KEY constraint
         if (/PRIMARY\s+KEY/i.test(trimmedPart)) {
-          const pkMatch = trimmedPart.match(/PRIMARY\s+KEY\s*$$\s*([^)]+)\s*$$/i)
+          const pkMatch = trimmedPart.match(/PRIMARY\s+KEY\s*\(\s*([^)]+)\s*\)/i)
           if (pkMatch) {
-            const pkColumns = pkMatch[1].split(",").map((col) => col.trim().replace(/["`]/g, ""))
+            const pkColumns = pkMatch[1]
+              .split(",")
+              .map((col) => col.trim().replace(/["`\s]/g, ""))
+              .filter((col) => col.length > 0)
             primaryKeys.push(...pkColumns)
             console.log(`Found PK constraint: ${pkColumns.join(", ")}`)
           }
@@ -175,7 +192,7 @@ export function BoardEditor({ boardId }: BoardEditorProps) {
         // FOREIGN KEY constraint
         if (/FOREIGN\s+KEY/i.test(trimmedPart)) {
           const fkMatch = trimmedPart.match(
-            /FOREIGN\s+KEY\s*$$\s*([^)]+)\s*$$\s*REFERENCES\s+(\w+)\s*$$\s*([^)]+)\s*$$/i,
+            /FOREIGN\s+KEY\s*\(\s*([^)]+)\s*\)\s*REFERENCES\s+(\w+)\s*\(\s*([^)]+)\s*\)/i,
           )
           if (fkMatch) {
             const fkColumn = fkMatch[1].trim().replace(/["`]/g, "")
@@ -187,22 +204,24 @@ export function BoardEditor({ boardId }: BoardEditorProps) {
           return
         }
 
-        // Column definition
-        const columnMatch = trimmedPart.match(/^(\w+)\s+(\w+(?:$$[^)]*$$)?)/i)
+        // Column definition - mejorado para capturar tipos con tamaños y espacios (DOUBLE PRECISION)
+        const columnMatch = trimmedPart.match(/^(\w+)\s+([\w\s]+(?:\([^)]*\))?)/i)
         if (columnMatch) {
-          const columnName = columnMatch[1]
-          let dataType = columnMatch[2].toUpperCase()
-
-          // Limpiar el tipo de datos
-          if (dataType.includes("(")) {
-            dataType = dataType.split("(")[0]
-          }
+          const columnName = columnMatch[1].trim()
+          let dataType = columnMatch[2]
+          
+          // Limpiar el tipo de datos: remover NOT NULL, DEFAULT, etc.
+          dataType = dataType
+            .replace(/\s+(NOT\s+NULL|NULL|DEFAULT.*|UNIQUE|CHECK.*|REFERENCES.*|PRIMARY\s+KEY.*)/gi, "")
+            .trim()
+            .toUpperCase()
+            .replace(/\s+/g, " ") // Normalizar espacios múltiples pero mantener espacios únicos
 
           // Verificar si es PRIMARY KEY inline
           const isInlinePK = /PRIMARY\s+KEY/i.test(trimmedPart)
 
           // Verificar si es FOREIGN KEY inline (REFERENCES)
-          const inlineFKMatch = trimmedPart.match(/REFERENCES\s+(\w+)\s*$$\s*(\w+)\s*$$/i)
+          const inlineFKMatch = trimmedPart.match(/REFERENCES\s+(\w+)\s*\(\s*(\w+)\s*\)/i)
 
           console.log(`Found column: ${columnName} ${dataType}, PK: ${isInlinePK}, FK: ${!!inlineFKMatch}`)
 
@@ -222,30 +241,56 @@ export function BoardEditor({ boardId }: BoardEditorProps) {
       })
 
       // Aplicar constraints a las columnas
+      console.log(`Applying constraints for table ${tableName}:`)
+      console.log(`  Primary Keys to apply: [${primaryKeys.join(", ")}]`)
+      console.log(`  Available columns: [${parsedTable.columns.map(c => c.name).join(", ")}]`)
+      
       primaryKeys.forEach((pkCol) => {
-        const column = parsedTable.columns.find((col) => col.name === pkCol)
+        const column = parsedTable.columns.find((col) => col.name.toLowerCase() === pkCol.toLowerCase())
         if (column) {
           column.isPrimaryKey = true
           console.log(`Marked ${pkCol} as PK`)
+        } else {
+          console.warn(`PK column not found: ${pkCol}. Available columns:`, parsedTable.columns.map(c => c.name))
         }
       })
 
       foreignKeys.forEach((fk) => {
-        const column = parsedTable.columns.find((col) => col.name === fk.column)
+        const column = parsedTable.columns.find((col) => col.name.toLowerCase() === fk.column.toLowerCase())
         if (column) {
           column.isForeignKey = true
           column.foreignKeyTarget = { table: fk.refTable, column: fk.refColumn }
           console.log(`Marked ${fk.column} as FK -> ${fk.refTable}.${fk.refColumn}`)
+        } else {
+          console.warn(`FK column not found: ${fk.column}. Available columns:`, parsedTable.columns.map(c => c.name))
         }
       })
 
       if (parsedTable.columns.length > 0) {
         tables.push(parsedTable)
-        console.log(`Added table ${tableName} with ${parsedTable.columns.length} columns`)
+        console.log(`✓ Added table ${tableName} with ${parsedTable.columns.length} columns`)
+        console.log(`  Columns:`, parsedTable.columns.map(c => ({
+          name: c.name,
+          type: c.type,
+          isPK: c.isPrimaryKey,
+          isFK: c.isForeignKey,
+          fkTarget: c.foreignKeyTarget
+        })))
+      } else {
+        console.warn(`✗ Table ${tableName} has no columns, skipping`)
       }
     })
 
-    console.log("Parsed tables:", tables)
+    console.log("=".repeat(60))
+    console.log("✓ PARSING COMPLETED")
+    console.log(`  Total tables parsed: ${tables.length}`)
+    tables.forEach(t => {
+      const pkCount = t.columns.filter(c => c.isPrimaryKey).length
+      const fkCount = t.columns.filter(c => c.isForeignKey).length
+      console.log(`  - ${t.name}: ${t.columns.length} columns (${pkCount} PKs, ${fkCount} FKs)`)
+    })
+    console.log("=".repeat(60))
+    
     return tables
   }
 
@@ -442,7 +487,7 @@ export function BoardEditor({ boardId }: BoardEditorProps) {
       const defaultAttribute = {
         table_id: data.id,
         name: "id",
-        data_type: "INT",
+        data_type: "INTEGER",
         is_primary_key: true,
         is_foreign_key: false,
         position: 0,
@@ -506,7 +551,7 @@ export function BoardEditor({ boardId }: BoardEditorProps) {
       const newAttribute = {
         table_id: tableId,
         name: "new_column",
-        data_type: "VARCHAR",
+        data_type: "VARCHAR(255)",
         is_primary_key: false,
         is_foreign_key: false,
         position: tableAttributes.length,
@@ -549,6 +594,66 @@ export function BoardEditor({ boardId }: BoardEditorProps) {
   const generateSQL = () => {
     let sql = ""
 
+    // Helper function to normalize data type with proper size/precision (PostgreSQL compatible)
+    const normalizeDataType = (dataType: string, isPrimaryKey: boolean, columnName: string): string => {
+      const upperType = dataType.toUpperCase().trim()
+      
+      // If it already has parentheses with size, return as is
+      if (/\(\d+(?:,\s*\d+)?\)/.test(upperType)) {
+        return dataType
+      }
+      
+      // For INT primary keys named 'id', use SERIAL (PostgreSQL auto-increment)
+      if (isPrimaryKey && columnName.toLowerCase() === "id" && (upperType === "INT" || upperType === "INTEGER")) {
+        return "SERIAL"
+      }
+      
+      // Add default sizes for common types (PostgreSQL compatible)
+      switch (upperType) {
+        case "VARCHAR":
+        case "CHAR":
+          return `${upperType}(255)`
+        case "INT":
+        case "INTEGER":
+          return "INTEGER"
+        case "BIGINT":
+          return "BIGINT"
+        case "SMALLINT":
+          return "SMALLINT"
+        case "TINYINT":
+          return "SMALLINT" // PostgreSQL doesn't have TINYINT, use SMALLINT
+        case "DECIMAL":
+        case "NUMERIC":
+          return `${upperType}(10, 2)`
+        case "FLOAT":
+          return "REAL" // PostgreSQL uses REAL for single precision
+        case "DOUBLE":
+          return "DOUBLE PRECISION" // PostgreSQL syntax
+        case "TEXT":
+          return "TEXT"
+        case "DATE":
+          return "DATE"
+        case "DATETIME":
+          return "TIMESTAMP" // PostgreSQL uses TIMESTAMP instead of DATETIME
+        case "TIMESTAMP":
+          return "TIMESTAMP"
+        case "TIME":
+          return "TIME"
+        case "BOOLEAN":
+        case "BOOL":
+          return "BOOLEAN"
+        case "BLOB":
+          return "BYTEA" // PostgreSQL uses BYTEA for binary data
+        case "JSON":
+          return "JSONB" // PostgreSQL prefers JSONB over JSON
+        case "SERIAL":
+          return "SERIAL"
+        default:
+          // If unknown type, return as is
+          return dataType
+      }
+    }
+
     tables.forEach((table) => {
       const tableAttrs = attributes.filter((attr) => attr.table_id === table.id)
 
@@ -559,9 +664,14 @@ export function BoardEditor({ boardId }: BoardEditorProps) {
       const foreignKeys = []
 
       tableAttrs.forEach((attr) => {
-        const columnDef = `  ${attr.name} ${attr.data_type}`
-
-        if (attr.is_primary_key) {
+        const normalizedType = normalizeDataType(attr.data_type, attr.is_primary_key, attr.name)
+        let columnDef = `  ${attr.name} ${normalizedType}`
+        
+        // Add NOT NULL for primary keys (except SERIAL which is already NOT NULL)
+        if (attr.is_primary_key && normalizedType !== "SERIAL") {
+          columnDef += " NOT NULL"
+          primaryKeys.push(attr.name)
+        } else if (attr.is_primary_key) {
           primaryKeys.push(attr.name)
         }
 
@@ -673,11 +783,14 @@ export function BoardEditor({ boardId }: BoardEditorProps) {
               <Button
                 variant="outline"
                 size="sm"
-                onClick={parseSQLAndSync}
+                onClick={() => {
+                  setSqlContent(generateSQL())
+                  setActiveTab("sql")
+                }}
                 className="dark:bg-gray-800 dark:text-gray-200 dark:border-gray-600"
               >
                 <Sync className="h-4 w-4 mr-2" />
-                Sync
+                Generate SQL
               </Button>
               <Button
                 variant="outline"

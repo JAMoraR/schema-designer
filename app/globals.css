@@ -75,8 +75,8 @@
   background-color: white;
   border-radius: 8px;
   box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
-  min-width: 280px;
-  max-width: 500px;
+  min-width: 350px;
+  max-width: 700px;
   position: absolute;
   touch-action: none;
   user-select: none;
@@ -130,16 +130,23 @@
   gap: 8px;
   width: 100%;
   min-height: 32px;
+  flex-wrap: nowrap;
 }
 
 .attribute-name-input {
   flex: 1;
-  min-width: 80px;
-  max-width: 150px;
+  min-width: 100px;
+  max-width: 200px;
+}
+
+.attribute-type-input {
+  flex: 0 1 auto;
+  min-width: 120px;
+  max-width: 180px;
 }
 
 .data-type-select {
-  width: 80px;
+  width: 120px;
   flex-shrink: 0;
 }
 
@@ -168,7 +175,7 @@
 }
 
 .fk-select {
-  width: 120px;
+  width: 150px;
   flex-shrink: 0;
 }
 
