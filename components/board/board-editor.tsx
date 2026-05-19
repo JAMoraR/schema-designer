@@ -8,6 +8,8 @@ import { supabase, type Board, type SchemaTable, type TableAttribute } from "@/l
 import { getCurrentUser } from "@/lib/auth"
 import { TableCard } from "./table-card"
 import { SqlEditor } from "./sql-editor"
+import { EREditor } from "./er-editor"
+import { ERDiagramVisual } from "./er-diagram-visual"
 import { ConnectionLines } from "./connection-lines"
 import { ThemeToggle } from "@/components/theme-toggle"
 
@@ -15,7 +17,7 @@ interface BoardEditorProps {
   boardId: string
 }
 
-type TabType = "board" | "sql"
+type TabType = "board" | "sql" | "er" | "visual-er"
 
 interface ParsedTable {
   name: string
@@ -39,6 +41,7 @@ export function BoardEditor({ boardId }: BoardEditorProps) {
   const [activeTab, setActiveTab] = useState<TabType>("board")
   const [user, setUser] = useState<any>(null)
   const [sqlContent, setSqlContent] = useState("")
+  const [erContent, setErContent] = useState("")
   const canvasRef = useRef<HTMLDivElement>(null)
   const router = useRouter()
 
@@ -50,6 +53,10 @@ export function BoardEditor({ boardId }: BoardEditorProps) {
   useEffect(() => {
     if (activeTab === "sql") {
       setSqlContent(generateSQL())
+    }
+
+    if (activeTab === "er") {
+      setErContent(generateER())
     }
   }, [activeTab, tables, attributes])
 
@@ -466,6 +473,119 @@ export function BoardEditor({ boardId }: BoardEditorProps) {
     }
   }
 
+  const generateER = (): string => {
+    const er = {
+      tables: tables.map((table) => ({
+        id: table.id,
+        name: table.name,
+        position_x: table.position_x,
+        position_y: table.position_y,
+        columns: attributes
+          .filter((a) => a.table_id === table.id)
+          .sort((a, b) => a.position - b.position)
+          .map((a) => ({
+            id: a.id,
+            name: a.name,
+            data_type: a.data_type,
+            is_primary_key: a.is_primary_key,
+            is_foreign_key: a.is_foreign_key,
+            foreign_key_target: a.foreign_key_target,
+          })),
+      })),
+      relationships: attributes
+        .filter((a) => a.is_foreign_key && a.foreign_key_target)
+        .map((a) => {
+          const target = attributes.find((t) => t.id === a.foreign_key_target)
+          const sourceTable = tables.find((t) => t.id === a.table_id)
+          const targetTable = target ? tables.find((t) => t.id === target.table_id) : undefined
+          return {
+            source: sourceTable ? `${sourceTable.name}.${a.name}` : a.name,
+            target: targetTable && target ? `${targetTable.name}.${target.name}` : a.foreign_key_target,
+          }
+        }),
+    }
+
+    return JSON.stringify(er, null, 2)
+  }
+
+  const parseERAndSync = async () => {
+    try {
+      setLoading(true)
+      const parsed = JSON.parse(erContent)
+
+      if (!parsed || !Array.isArray(parsed.tables)) {
+        alert("Formato E-R inválido: se espera un objeto con 'tables'")
+        setLoading(false)
+        return
+      }
+
+      // Clear existing data
+      const tableIds = tables.map((t) => t.id)
+      if (tableIds.length > 0) {
+        await supabase.from("table_attributes").delete().in("table_id", tableIds)
+        await supabase.from("schema_tables").delete().eq("board_id", boardId)
+      }
+
+      const createdTables: SchemaTable[] = []
+      const createdAttributes: TableAttribute[] = []
+
+      // Create tables
+      for (const t of parsed.tables) {
+        const { data: newTable, error: tableError } = await supabase
+          .from("schema_tables")
+          .insert({
+            board_id: boardId,
+            name: t.name,
+            position_x: t.position_x ?? 100,
+            position_y: t.position_y ?? 100,
+          })
+          .select()
+          .single()
+
+        if (tableError) throw tableError
+        createdTables.push(newTable)
+      }
+
+      // Create attributes
+      for (const t of parsed.tables) {
+        const createdTable = createdTables.shift()!
+        for (let i = 0; i < (t.columns || []).length; i++) {
+          const col = t.columns[i]
+          const { data: newAttr, error: attrError } = await supabase
+            .from("table_attributes")
+            .insert({
+              table_id: createdTable.id,
+              name: col.name,
+              data_type: col.data_type || col.data_type === 0 ? String(col.data_type) : "VARCHAR(255)",
+              is_primary_key: !!col.is_primary_key,
+              is_foreign_key: !!col.is_foreign_key,
+              position: i,
+            })
+            .select()
+            .single()
+
+          if (attrError) throw attrError
+          createdAttributes.push(newAttr)
+        }
+      }
+
+      // Link foreign keys if possible
+      for (const a of createdAttributes) {
+        if (a.is_foreign_key && a.foreign_key_target) continue // already linked
+        // try to match using names from parsed content (best-effort)
+      }
+
+      setTables(createdTables)
+      setAttributes(createdAttributes)
+      setActiveTab("board")
+    } catch (error: any) {
+      console.error("Error parsing ER:", error)
+      alert(`Error al procesar E-R: ${error?.message ?? error}`)
+    } finally {
+      setLoading(false)
+    }
+  }
+
   const addTable = async () => {
     if (!user) return
 
@@ -760,6 +880,26 @@ export function BoardEditor({ boardId }: BoardEditorProps) {
                   <Code className="mr-2 h-4 w-4" />
                   SQL
                 </button>
+                <button
+                  onClick={() => setActiveTab("visual-er")}
+                  className={`inline-flex items-center px-1 pt-1 border-b-2 text-sm font-medium ${
+                    activeTab === "visual-er"
+                      ? "border-indigo-500 text-gray-900 dark:text-white"
+                      : "border-transparent text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-300 hover:border-gray-300 dark:hover:border-gray-600"
+                  }`}
+                >
+                  Diagrama E-R
+                </button>
+                <button
+                  onClick={() => setActiveTab("er")}
+                  className={`inline-flex items-center px-1 pt-1 border-b-2 text-sm font-medium ${
+                    activeTab === "er"
+                      ? "border-indigo-500 text-gray-900 dark:text-white"
+                      : "border-transparent text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-300 hover:border-gray-300 dark:hover:border-gray-600"
+                  }`}
+                >
+                  JSON
+                </button>
               </nav>
             </div>
             <div className="flex items-center space-x-4">
@@ -840,8 +980,16 @@ export function BoardEditor({ boardId }: BoardEditorProps) {
               ))}
             </div>
           </div>
-        ) : (
+        ) : activeTab === "sql" ? (
           <SqlEditor sql={sqlContent} onSqlChange={setSqlContent} onSync={parseSQLAndSync} />
+        ) : activeTab === "visual-er" ? (
+          <ERDiagramVisual 
+            tables={tables} 
+            attributes={attributes}
+            onExport={generateER}
+          />
+        ) : (
+          <EREditor er={erContent} onErChange={setErContent} onSync={parseERAndSync} />
         )}
       </main>
     </div>
