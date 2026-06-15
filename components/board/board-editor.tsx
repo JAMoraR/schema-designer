@@ -1,8 +1,8 @@
 "use client"
 
-import { useState, useEffect, useRef } from "react"
+import { useState, useEffect, useRef, useCallback } from "react"
 import { Button } from "@/components/ui/button"
-import { ArrowLeft, Plus, Undo, Redo, FolderSyncIcon as Sync, Trash2, Code } from "lucide-react"
+import { ArrowLeft, Plus, Undo, Redo, FolderSyncIcon as Sync, Trash2, Code, ZoomIn, ZoomOut } from "lucide-react"
 import { useRouter } from "next/navigation"
 import { supabase, type Board, type SchemaTable, type TableAttribute } from "@/lib/supabase"
 import { getCurrentUser } from "@/lib/auth"
@@ -33,6 +33,11 @@ interface ParsedTable {
   }>
 }
 
+interface Position {
+  x: number
+  y: number
+}
+
 export function BoardEditor({ boardId }: BoardEditorProps) {
   const [board, setBoard] = useState<Board | null>(null)
   const [tables, setTables] = useState<SchemaTable[]>([])
@@ -42,7 +47,13 @@ export function BoardEditor({ boardId }: BoardEditorProps) {
   const [user, setUser] = useState<any>(null)
   const [sqlContent, setSqlContent] = useState("")
   const [erContent, setErContent] = useState("")
+  const [zoom, setZoom] = useState(1)
+  const [pan, setPan] = useState<Position>({ x: 0, y: 0 })
+  const [isDragging, setIsDragging] = useState(false)
+  const [dragStart, setDragStart] = useState<Position>({ x: 0, y: 0 })
+  const containerRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLDivElement>(null)
+  const spaceRef = useRef(false)
   const router = useRouter()
 
   useEffect(() => {
@@ -59,6 +70,94 @@ export function BoardEditor({ boardId }: BoardEditorProps) {
       setErContent(generateER())
     }
   }, [activeTab, tables, attributes])
+
+  useEffect(() => {
+    const container = containerRef.current
+    if (!container) return
+
+    const handleWheel = (e: WheelEvent) => {
+      if (activeTab !== "board") return
+
+      e.preventDefault()
+      e.stopPropagation()
+
+      if (e.ctrlKey || e.metaKey) {
+        const delta = e.deltaY > 0 ? 0.9 : 1.1
+        setZoom((prev) => Math.max(0.5, Math.min(3, prev * delta)))
+      } else {
+        setPan((prev) => ({
+          x: prev.x - e.deltaX,
+          y: prev.y - e.deltaY,
+        }))
+      }
+    }
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.code === "Space" && activeTab === "board") {
+        e.preventDefault()
+        spaceRef.current = true
+      }
+    }
+
+    const handleKeyUp = (e: KeyboardEvent) => {
+      if (e.code === "Space") {
+        spaceRef.current = false
+      }
+    }
+
+    container.addEventListener("wheel", handleWheel, { passive: false, capture: true })
+    window.addEventListener("keydown", handleKeyDown)
+    window.addEventListener("keyup", handleKeyUp)
+    return () => {
+      container.removeEventListener("wheel", handleWheel, true)
+      window.removeEventListener("keydown", handleKeyDown)
+      window.removeEventListener("keyup", handleKeyUp)
+    }
+  }, [activeTab])
+
+  const handleMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    if ((e.button === 0 && (e.ctrlKey || spaceRef.current)) || e.button === 1) {
+      e.preventDefault()
+      setIsDragging(true)
+      setDragStart({ x: e.clientX, y: e.clientY })
+    }
+  }
+
+  const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!isDragging) return
+
+    const dx = e.clientX - dragStart.x
+    const dy = e.clientY - dragStart.y
+
+    setPan((prev) => ({
+      x: prev.x + dx,
+      y: prev.y + dy,
+    }))
+    setDragStart({ x: e.clientX, y: e.clientY })
+  }
+
+  const handleMouseUp = () => {
+    setIsDragging(false)
+  }
+
+  const handleCanvasMouseDown = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      if (e.button === 0) {
+        containerRef.current?.focus()
+      }
+    },
+    [],
+  )
+
+  const getCanvasStyle = () => ({
+    width: "100%",
+    height: "100%",
+    position: "relative" as const,
+    zIndex: 2,
+    transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+    transformOrigin: "0 0",
+    transition: isDragging ? "none" : undefined,
+  })
 
   const checkUser = async () => {
     const currentUser = await getCurrentUser()
@@ -467,7 +566,7 @@ export function BoardEditor({ boardId }: BoardEditorProps) {
       console.log("SQL sync completed successfully!")
     } catch (error) {
       console.error("Error parsing SQL:", error)
-      alert(`Error al procesar SQL: ${error.message}`)
+      alert(`Error al procesar SQL: ${error instanceof Error ? error.message : String(error)}`)
     } finally {
       setLoading(false)
     }
@@ -780,8 +879,8 @@ export function BoardEditor({ boardId }: BoardEditorProps) {
       sql += `CREATE TABLE ${table.name} (\n`
 
       const columns = []
-      const primaryKeys = []
-      const foreignKeys = []
+      const primaryKeys: string[] = []
+      const foreignKeys: string[] = []
 
       tableAttrs.forEach((attr) => {
         const normalizedType = normalizeDataType(attr.data_type, attr.is_primary_key, attr.name)
@@ -843,8 +942,8 @@ export function BoardEditor({ boardId }: BoardEditorProps) {
   }
 
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
-      <header className="bg-white dark:bg-gray-800 shadow-sm border-b dark:border-gray-700">
+    <div className="h-screen flex flex-col bg-gray-50 dark:bg-gray-900">
+      <header className="shrink-0 bg-white dark:bg-gray-800 shadow-sm border-b dark:border-gray-700">
         <div className="max-w-full mx-auto px-4 sm:px-6 lg:px-8">
           <div className="flex justify-between h-16">
             <div className="flex items-center">
@@ -945,39 +1044,86 @@ export function BoardEditor({ boardId }: BoardEditorProps) {
         </div>
       </header>
 
-      <main>
+      <main className="flex-1 min-h-0">
         {activeTab === "board" ? (
-          <div>
-            <div className="p-4 bg-white dark:bg-gray-800 shadow-sm border-b dark:border-gray-700">
-              <Button onClick={addTable}>
+          <div className="flex flex-col h-full">
+            <div className="p-4 bg-white dark:bg-gray-800 shadow-sm border-b dark:border-gray-700 flex items-center space-x-2 flex-wrap gap-2">
+              <Button onClick={addTable} variant="outline" size="sm" className="dark:bg-gray-700 dark:text-gray-200 dark:border-gray-600">
                 <Plus className="h-4 w-4 mr-2" />
                 Add Table
               </Button>
-              <span className="ml-4 text-sm text-gray-500 dark:text-gray-400">
-                Drag tables to move them. Select FK to create relationships with visual connections.
+              <div className="border-l border-gray-300 dark:border-gray-600 h-6 mx-2" />
+              <Button
+                onClick={() => setZoom((prev) => Math.max(0.5, prev - 0.1))}
+                variant="outline"
+                size="sm"
+                className="dark:bg-gray-700 dark:text-gray-200 dark:border-gray-600"
+              >
+                <ZoomOut className="h-4 w-4" />
+              </Button>
+              <span className="text-sm text-gray-600 dark:text-gray-400 w-12 text-center">{Math.round(zoom * 100)}%</span>
+              <Button
+                onClick={() => setZoom((prev) => Math.min(3, prev + 0.1))}
+                variant="outline"
+                size="sm"
+                className="dark:bg-gray-700 dark:text-gray-200 dark:border-gray-600"
+              >
+                <ZoomIn className="h-4 w-4" />
+              </Button>
+              <div className="border-l border-gray-300 dark:border-gray-600 h-6 mx-2" />
+              <span className="text-sm text-gray-500 dark:text-gray-400">
+                Drag tables to move them. Scroll wheel to zoom, Ctrl+Click or middle button to pan.
               </span>
             </div>
             <div
-              ref={canvasRef}
-              className="relative canvas"
-              style={{ height: "calc(100vh - 128px)", overflow: "hidden" }}
+              ref={containerRef}
+              className="flex-1 bg-gray-50 dark:bg-gray-900 overflow-hidden relative"
+              onMouseDown={handleMouseDown}
+              onMouseMove={handleMouseMove}
+              onMouseUp={handleMouseUp}
+              onMouseLeave={handleMouseUp}
+              onContextMenu={(e) => e.preventDefault()}
+              tabIndex={0}
+              style={{
+                cursor: isDragging ? "grabbing" : "grab",
+              }}
             >
-              <ConnectionLines tables={tables} attributes={attributes} containerRef={canvasRef} />
-              {tables.map((table) => (
-                <TableCard
-                  key={table.id}
-                  table={table}
-                  attributes={attributes.filter((attr) => attr.table_id === table.id)}
-                  allTables={tables}
-                  allAttributes={attributes}
-                  onUpdatePosition={updateTablePosition}
-                  onUpdateName={updateTableName}
-                  onDelete={deleteTable}
-                  onAddAttribute={addAttribute}
-                  onUpdateAttribute={updateAttribute}
-                  onDeleteAttribute={deleteAttribute}
-                />
-              ))}
+              <div
+                className="absolute inset-0"
+                aria-hidden="true"
+                style={{
+                  backgroundImage:
+                    "linear-gradient(to right, rgba(148, 163, 184, 0.12) 1px, transparent 1px), linear-gradient(to bottom, rgba(148, 163, 184, 0.12) 1px, transparent 1px)",
+                  backgroundSize: "20px 20px",
+                  backgroundPosition: "0 0",
+                  opacity: 0.9,
+                }}
+              />
+              <ConnectionLines tables={tables} attributes={attributes} containerRef={containerRef} zoom={zoom} pan={pan} />
+              <div
+                ref={canvasRef}
+                className="relative"
+                style={getCanvasStyle()}
+                onMouseDown={handleCanvasMouseDown}
+              >
+                {tables.map((table) => (
+                  <TableCard
+                    key={table.id}
+                    table={table}
+                    attributes={attributes.filter((attr) => attr.table_id === table.id)}
+                    allTables={tables}
+                    allAttributes={attributes}
+                    onUpdatePosition={updateTablePosition}
+                    onUpdateName={updateTableName}
+                    onDelete={deleteTable}
+                    onAddAttribute={addAttribute}
+                    onUpdateAttribute={updateAttribute}
+                    onDeleteAttribute={deleteAttribute}
+                    zoom={zoom}
+                    pan={pan}
+                  />
+                ))}
+              </div>
             </div>
           </div>
         ) : activeTab === "sql" ? (

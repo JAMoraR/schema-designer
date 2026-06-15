@@ -21,6 +21,8 @@ interface TableCardProps {
   onAddAttribute: (tableId: string) => void
   onUpdateAttribute: (attributeId: string, updates: Partial<TableAttribute>) => void
   onDeleteAttribute: (attributeId: string) => void
+  zoom?: number
+  pan?: { x: number; y: number }
 }
 
 export function TableCard({
@@ -34,6 +36,8 @@ export function TableCard({
   onAddAttribute,
   onUpdateAttribute,
   onDeleteAttribute,
+  zoom = 1,
+  pan = { x: 0, y: 0 },
 }: TableCardProps) {
   const [isDragging, setIsDragging] = useState(false)
   const [dragStart, setDragStart] = useState({ x: 0, y: 0 })
@@ -47,9 +51,9 @@ export function TableCard({
   const [localAttributeTypes, setLocalAttributeTypes] = useState<Record<string, string>>({})
 
   const cardRef = useRef<HTMLDivElement>(null)
-  const animationFrameRef = useRef<number>()
+  const animationFrameRef = useRef<number | null>(null)
   const updateTimeoutRef = useRef<Record<string, NodeJS.Timeout>>({})
-  const resizeObserverRef = useRef<ResizeObserver>()
+  const resizeObserverRef = useRef<ResizeObserver | null>(null)
 
   // Inicializar nombres locales cuando cambien los atributos
   useEffect(() => {
@@ -63,46 +67,62 @@ export function TableCard({
     setLocalAttributeTypes(newLocalTypes)
   }, [attributes])
 
+  const fkTargets = useMemo(() => {
+    const targets: { value: string; label: string; pkName: string }[] = []
+
+    allTables.forEach((targetTable) => {
+      if (targetTable.id !== table.id) {
+        const pkAttributes = allAttributes.filter((attr) => attr.table_id === targetTable.id && attr.is_primary_key)
+
+        pkAttributes.forEach((pkAttr) => {
+          targets.push({
+            value: pkAttr.id,
+            label: `${targetTable.name}.${pkAttr.name}`,
+            pkName: pkAttr.name,
+          })
+        })
+      }
+    })
+
+    return targets
+  }, [allTables, allAttributes, table.id])
+
+  const layoutWidths = useMemo(() => {
+    const names = attributes.map((attr) => localAttributeNames[attr.id] || attr.name)
+    const types = attributes.map((attr) => localAttributeTypes[attr.id] || attr.data_type)
+
+    const maxNameChars = names.reduce((max, name) => Math.max(max, name.length), table.name.length)
+    const maxTypeChars = types.reduce((max, type) => Math.max(max, type.length), 10)
+    const maxFkTargetChars = fkTargets.reduce((max, target) => Math.max(max, target.label.length), 14)
+
+    const nameCol = Math.min(260, Math.max(120, maxNameChars * 8 + 32))
+    const typeCol = Math.min(220, Math.max(120, maxTypeChars * 8 + 28))
+    const fkSelectCol = Math.min(260, Math.max(150, maxFkTargetChars * 7 + 40))
+
+    return { nameCol, typeCol, fkSelectCol }
+  }, [attributes, fkTargets, localAttributeNames, localAttributeTypes, table.name])
+
   // Calcular ancho dinámico basado en el contenido
   const calculateDynamicWidth = useCallback(() => {
     if (!cardRef.current) return
 
     const minWidth = 350 // Aumentado para acomodar mejor el contenido
     const maxWidth = 700 // Aumentado para permitir tablas más grandes
-    const padding = 40 // Padding interno de la tabla
-
-    // Medir el ancho del título de la tabla
-    const titleWidth = table.name.length * 12 + 100 // Aproximación + espacio para botones
-
-    // Medir el ancho necesario para cada atributo
-    let maxAttributeWidth = 0
-
-    attributes.forEach((attr) => {
-      const attributeName = localAttributeNames[attr.id] || attr.name
-      const attributeType = localAttributeTypes[attr.id] || attr.data_type
-
-      // Calcular ancho aproximado de cada componente con más espacio
-      const nameWidth = Math.max(attributeName.length * 9, 100) // Aumentado mínimo y factor
-      const typeWidth = Math.max(attributeType.length * 9, 120) // Aumentado para tipos largos como DOUBLE PRECISION
-      const checkboxesWidth = 90 // Ancho de PK/FK checkboxes con labels
-      const handlesWidth = attr.is_primary_key || attr.is_foreign_key ? 40 : 0
-      const selectWidth = attr.is_foreign_key ? 150 : 0 // Más ancho para Select de FK target
-      const deleteWidth = 40 // Botón de eliminar
-
-      const totalAttributeWidth =
-        nameWidth + typeWidth + checkboxesWidth + handlesWidth + selectWidth + deleteWidth + 30 // +30 para espaciado
-
-      maxAttributeWidth = Math.max(maxAttributeWidth, totalAttributeWidth)
-    })
-
-    // El ancho final es el mayor entre título y atributos, sin límite máximo restrictivo
-    const calculatedWidth = Math.max(titleWidth, maxAttributeWidth + padding, minWidth)
+    const titleWidth = table.name.length * 12 + 120 // Aproximación + espacio para botones
+    const controlCols = 68 + 68 + layoutWidths.fkSelectCol + 34
+    const gaps = 8 * 5
+    const rowPadding = 24
+    const calculatedWidth = Math.max(
+      titleWidth,
+      layoutWidths.nameCol + layoutWidths.typeCol + controlCols + gaps + rowPadding,
+      minWidth,
+    )
     
     // Solo aplicar el máximo si es realmente necesario
     const finalWidth = Math.min(calculatedWidth, maxWidth)
 
     setTableWidth(finalWidth)
-  }, [table.name, attributes, localAttributeNames, localAttributeTypes])
+  }, [layoutWidths, table.name])
 
   // Observar cambios en el contenido para recalcular el ancho
   useEffect(() => {
@@ -148,9 +168,13 @@ export function TableCard({
     if ((e.target as HTMLElement).closest(".no-drag")) return
 
     setIsDragging(true)
+    // Ajustar por zoom y pan
+    const adjustedX = (e.clientX - pan.x) / zoom
+    const adjustedY = (e.clientY - pan.y) / zoom
+    
     setDragStart({
-      x: e.clientX - position.x,
-      y: e.clientY - position.y,
+      x: adjustedX - position.x,
+      y: adjustedY - position.y,
     })
   }
 
@@ -158,12 +182,16 @@ export function TableCard({
     (e: MouseEvent) => {
       if (!isDragging) return
 
-      const newX = e.clientX - dragStart.x
-      const newY = e.clientY - dragStart.y
+      // Ajustar por zoom y pan
+      const adjustedX = (e.clientX - pan.x) / zoom
+      const adjustedY = (e.clientY - pan.y) / zoom
+
+      const newX = adjustedX - dragStart.x
+      const newY = adjustedY - dragStart.y
 
       updatePosition(newX, newY)
     },
-    [isDragging, dragStart, updatePosition],
+    [isDragging, dragStart, updatePosition, zoom, pan],
   )
 
   const handleMouseUp = useCallback(() => {
@@ -247,26 +275,6 @@ export function TableCard({
     [onUpdateAttribute],
   )
 
-  const fkTargets = useMemo(() => {
-    const targets: { value: string; label: string; pkName: string }[] = []
-
-    allTables.forEach((targetTable) => {
-      if (targetTable.id !== table.id) {
-        const pkAttributes = allAttributes.filter((attr) => attr.table_id === targetTable.id && attr.is_primary_key)
-
-        pkAttributes.forEach((pkAttr) => {
-          targets.push({
-            value: pkAttr.id,
-            label: `${targetTable.name}.${pkAttr.name}`,
-            pkName: pkAttr.name,
-          })
-        })
-      }
-    })
-
-    return targets
-  }, [allTables, allAttributes, table.id])
-
   const handleFKChange = useCallback(
     (attributeId: string, isForeignKey: boolean, targetId?: string) => {
       if (isForeignKey && targetId) {
@@ -301,6 +309,9 @@ export function TableCard({
         top: `${position.y}px`,
         width: `${tableWidth}px`,
         cursor: isDragging ? "grabbing" : "grab",
+        ["--name-col-width" as any]: `${layoutWidths.nameCol}px`,
+        ["--type-col-width" as any]: `${layoutWidths.typeCol}px`,
+        ["--fk-select-col-width" as any]: `${layoutWidths.fkSelectCol}px`,
       }}
       onMouseDown={handleMouseDown}
       data-table-id={table.id}
@@ -393,6 +404,7 @@ export function TableCard({
                   {attribute.is_primary_key && (
                     <div className="handle-pk" data-attribute-id={attribute.id} data-table-id={table.id} />
                   )}
+                  {!attribute.is_primary_key && <span className="handle-placeholder" aria-hidden="true" />}
                 </div>
                 <div className="checkbox-group">
                   <Checkbox
@@ -410,24 +422,29 @@ export function TableCard({
                   {attribute.is_foreign_key && (
                     <div className="handle-fk" data-attribute-id={attribute.id} data-table-id={table.id} />
                   )}
+                  {!attribute.is_foreign_key && <span className="handle-placeholder" aria-hidden="true" />}
                 </div>
-                {attribute.is_foreign_key && (
-                  <Select
-                    value={attribute.foreign_key_target || ""}
-                    onValueChange={(value) => handleFKChange(attribute.id, true, value)}
-                  >
-                    <SelectTrigger className="no-drag fk-select text-xs border border-gray-300">
-                      <SelectValue placeholder="Select target" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {fkTargets.map((target) => (
-                        <SelectItem key={target.value} value={target.value}>
-                          {target.label}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                )}
+                <div className="fk-select-slot">
+                  {attribute.is_foreign_key ? (
+                    <Select
+                      value={attribute.foreign_key_target || ""}
+                      onValueChange={(value) => handleFKChange(attribute.id, true, value)}
+                    >
+                      <SelectTrigger className="no-drag fk-select text-xs border border-gray-300">
+                        <SelectValue placeholder="Select target" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {fkTargets.map((target) => (
+                          <SelectItem key={target.value} value={target.value}>
+                            {target.label}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  ) : (
+                    <div className="fk-select-placeholder" aria-hidden="true" />
+                  )}
+                </div>
                 <Button
                   variant="ghost"
                   size="sm"

@@ -8,7 +8,9 @@ import type { SchemaTable, TableAttribute } from "@/lib/supabase"
 interface ConnectionLinesProps {
   tables: SchemaTable[]
   attributes: TableAttribute[]
-  containerRef: React.RefObject<HTMLDivElement>
+  containerRef: React.RefObject<HTMLDivElement | null>
+  zoom: number
+  pan: { x: number; y: number }
 }
 
 interface Point {
@@ -16,9 +18,9 @@ interface Point {
   y: number
 }
 
-export function ConnectionLines({ tables, attributes, containerRef }: ConnectionLinesProps) {
+export function ConnectionLines({ tables, attributes, containerRef, zoom, pan }: ConnectionLinesProps) {
   const svgRef = useRef<SVGSVGElement>(null)
-  const animationFrameRef = useRef<number>()
+  const animationFrameRef = useRef<number | null>(null)
 
   const getHandlePosition = useCallback(
     (attributeId: string, handleType: "fk" | "pk"): Point | null => {
@@ -279,9 +281,9 @@ export function ConnectionLines({ tables, attributes, containerRef }: Connection
   }, [updateConnections])
 
   useEffect(() => {
-    const timer = setTimeout(scheduleUpdate, 100)
+    const timer = setTimeout(scheduleUpdate, 0)
     return () => clearTimeout(timer)
-  }, [tables, attributes, scheduleUpdate])
+  }, [tables, attributes, zoom, pan.x, pan.y, scheduleUpdate])
 
   useEffect(() => {
     if (!containerRef.current) return
@@ -298,12 +300,6 @@ export function ConnectionLines({ tables, attributes, containerRef }: Connection
   }, [scheduleUpdate])
 
   useEffect(() => {
-    const handleMouseMove = () => scheduleUpdate()
-    document.addEventListener("mousemove", handleMouseMove)
-    return () => document.removeEventListener("mousemove", handleMouseMove)
-  }, [scheduleUpdate])
-
-  useEffect(() => {
     return () => {
       if (animationFrameRef.current) {
         cancelAnimationFrame(animationFrameRef.current)
@@ -316,7 +312,7 @@ export function ConnectionLines({ tables, attributes, containerRef }: Connection
       ref={svgRef}
       className="absolute inset-0 pointer-events-none"
       style={{
-        zIndex: 5,
+        zIndex: 1,
         width: "100%",
         height: "100%",
       }}

@@ -125,24 +125,22 @@
 }
 
 .attribute-content {
-  display: flex;
+  display: grid;
+  grid-template-columns: var(--name-col-width, 160px) var(--type-col-width, 140px) 68px 68px var(--fk-select-col-width, 170px) 28px;
   align-items: center;
   gap: 8px;
   width: 100%;
   min-height: 32px;
-  flex-wrap: nowrap;
 }
 
 .attribute-name-input {
-  flex: 1;
-  min-width: 100px;
-  max-width: 200px;
+  width: 100%;
+  min-width: 0;
 }
 
 .attribute-type-input {
-  flex: 0 1 auto;
-  min-width: 120px;
-  max-width: 180px;
+  width: 100%;
+  min-width: 0;
 }
 
 .data-type-select {
@@ -151,17 +149,31 @@
 }
 
 .attribute-controls {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
+  display: contents;
 }
 
 .checkbox-group {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   white-space: nowrap;
+  justify-self: start;
+}
+
+.handle-placeholder {
+  width: 12px;
+  height: 12px;
+  display: inline-block;
+  opacity: 0;
+}
+
+.fk-select-slot {
+  width: 100%;
+}
+
+.fk-select-placeholder {
+  width: 100%;
+  height: 30px;
 }
 
 .checkbox-label {
@@ -175,12 +187,11 @@
 }
 
 .fk-select {
-  width: 150px;
-  flex-shrink: 0;
+  width: 100%;
 }
 
 .delete-btn {
-  flex-shrink: 0;
+  justify-self: end;
   width: 28px;
   height: 28px;
 }
