@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useRef, useCallback } from "react"
 import { Button } from "@/components/ui/button"
-import { ArrowLeft, Plus, Undo, Redo, FolderSyncIcon as Sync, Trash2, Code, ZoomIn, ZoomOut } from "lucide-react"
+import { ArrowLeft, Plus, Undo, Redo, FolderSyncIcon as Sync, Trash2, Code, ZoomIn, ZoomOut, Database, FileInput } from "lucide-react"
 import { useRouter } from "next/navigation"
 import { supabase, type Board, type SchemaTable, type TableAttribute } from "@/lib/supabase"
 import { getCurrentUser } from "@/lib/auth"
@@ -11,13 +11,15 @@ import { SqlEditor } from "./sql-editor"
 import { EREditor } from "./er-editor"
 import { ERDiagramVisual } from "./er-diagram-visual"
 import { ConnectionLines } from "./connection-lines"
+import { QueryEditor } from "./query-editor"
+import { SampleDataEditor } from "./sample-data-editor"
 import { ThemeToggle } from "@/components/theme-toggle"
 
 interface BoardEditorProps {
   boardId: string
 }
 
-type TabType = "board" | "sql" | "er" | "visual-er"
+type TabType = "board" | "sql" | "er" | "visual-er" | "consultas" | "datos"
 
 interface ParsedTable {
   name: string
@@ -999,6 +1001,28 @@ export function BoardEditor({ boardId }: BoardEditorProps) {
                 >
                   JSON
                 </button>
+                <button
+                  onClick={() => setActiveTab("consultas")}
+                  className={`inline-flex items-center px-1 pt-1 border-b-2 text-sm font-medium ${
+                    activeTab === "consultas"
+                      ? "border-indigo-500 text-gray-900 dark:text-white"
+                      : "border-transparent text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-300 hover:border-gray-300 dark:hover:border-gray-600"
+                  }`}
+                >
+                  <Database className="mr-2 h-4 w-4" />
+                  Consultas
+                </button>
+                <button
+                  onClick={() => setActiveTab("datos")}
+                  className={`inline-flex items-center px-1 pt-1 border-b-2 text-sm font-medium ${
+                    activeTab === "datos"
+                      ? "border-indigo-500 text-gray-900 dark:text-white"
+                      : "border-transparent text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-300 hover:border-gray-300 dark:hover:border-gray-600"
+                  }`}
+                >
+                  <FileInput className="mr-2 h-4 w-4" />
+                  Datos
+                </button>
               </nav>
             </div>
             <div className="flex items-center space-x-4">
@@ -1134,6 +1158,10 @@ export function BoardEditor({ boardId }: BoardEditorProps) {
             attributes={attributes}
             onExport={generateER}
           />
+        ) : activeTab === "consultas" ? (
+          <QueryEditor />
+        ) : activeTab === "datos" ? (
+          <SampleDataEditor tables={tables} attributes={attributes} />
         ) : (
           <EREditor er={erContent} onErChange={setErContent} onSync={parseERAndSync} />
         )}
